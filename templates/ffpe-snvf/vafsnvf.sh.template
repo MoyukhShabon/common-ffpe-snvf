@@ -7,6 +7,15 @@ vcf_fname=$2
 outdir=$3
 mkdir -p $outdir
 
+# Helper: format seconds as Hh Mm Ss
+format_duration() {
+    local total=$1
+    local h=$(( total / 3600 ))
+    local m=$(( (total % 3600) / 60 ))
+    local s=$(( total % 60 ))
+    printf '%dh%02dm%02ds' "${h}" "${m}" "${s}"
+}
+
 vcf_name=$(basename $vcf_fname)
 sample_name=${vcf_name%%.*}
 

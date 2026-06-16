@@ -11,6 +11,15 @@ mkdir -p $outdir
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 jar="${SCRIPT_DIR}/../../java/SOBDetector_v1.0.4.jar"
 
+# Helper: format seconds as Hh Mm Ss
+format_duration() {
+    local total=$1
+    local h=$(( total / 3600 ))
+    local m=$(( (total % 3600) / 60 ))
+    local s=$(( total % 60 ))
+    printf '%dh%02dm%02ds' "${h}" "${m}" "${s}"
+}
+
 vcf_name=$(basename $vcf_path)
 sample_name=${vcf_name%%.*}
 
