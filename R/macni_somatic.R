@@ -315,7 +315,7 @@ read_vcf <- function(vcf_path, sample_name, extra_annot = TRUE){
 	vcf1 <- separate(vcf1, ad, into = c("ad_ref", "ad_alt"), sep=",", extra="merge", convert = TRUE)
 
 	# Split multiallelic sites to biallelic
-	vcf1 <- separate_rows(vcf1, alt, ad_alt, f1r2_alt, f2r1_alt, sep = ",")
+	vcf1 <- separate_rows(vcf1, alt, ad_alt, sep = ",")
 
 	# Ensure columns numeric columns are numeric
 	vcf1 <- mutate(
