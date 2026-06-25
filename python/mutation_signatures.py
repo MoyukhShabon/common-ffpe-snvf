@@ -18,75 +18,126 @@ Author: Moyukh Shabon Khan
 """
 
 import math
-from typing import Any, Optional, Union
+from typing import Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 import pysam
+import threading
 import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator
+from matplotlib.figure import Figure
 
 # local dependency
 from common import snv_filter
 
-def extract_trinucleotide_context(struct_series: pl.Series, fasta_path: str) -> pl.Series:
+
+# One pysam handle per worker thread, reused across all batches/samples/datasets.
+# Reuse is safe because each thread owns its own handle (no shared C pointer),
+# this isolation is required for pysam's non-thread-safe backend.
+_fasta_local = threading.local()
+
+def _get_fasta(fasta_path: str) -> pysam.FastaFile:
+	"""Return a thread-local FastaFile handle, opening it once per thread.
+
+	If the path changes within a thread (unusual), the old handle is closed
+	and replaced.
 	"""
-	Extracts the 5' and 3' flanking bases for a given variant position.
+	handle = getattr(_fasta_local, "handle", None)
+	cached_path = getattr(_fasta_local, "path", None)
 
-	Optimized batch processing for trinucleotide context extraction.
+	if handle is None or cached_path != fasta_path:
+		if handle is not None:
+			handle.close()
+		handle = pysam.FastaFile(fasta_path)
+		_fasta_local.handle = handle
+		_fasta_local.path = fasta_path
 
+	return handle
+
+
+def close_thread_fasta() -> None:
+	"""Close the calling thread's cached FASTA handle, if any."""
+	handle = getattr(_fasta_local, "handle", None)
+	if handle is not None:
+		handle.close()
+		_fasta_local.handle = None
+		_fasta_local.path = None
+
+
+def extract_trinucleotide_context(
+	struct_series: pl.Series,
+	fasta_path: str,
+	allow_failures: bool = False,
+) -> pl.Series:
+	"""
+	Extracts the trinucleotide context (5' base, ref, 3' base) for each variant.
+
+	Optimized batch processing for trinucleotide context extraction. The FASTA
+	handle is cached per thread (see ``_get_fasta``) so that Polars' parallel
+	``map_batches`` execution does not repeatedly open/close htslib handles,
+	which previously caused gradual slowdown and file descriptor churn across many calls.
 
 	Args:
-		row (Dict[str, Any]): A dictionary containing 'chrom', 'pos', and 'ref'.
+		struct_series (pl.Series): A struct Series with fields 'chrom', 'pos', 'ref'.
 		fasta_path (str): Path to the reference genome FASTA file.
+		allow_failures (bool): If True, variants that cannot be resolved (out of
+			bounds, missing contig, or reference-base mismatch) fall back to the
+			placeholder "N{ref}N". If False (default), any such case raises a
+			ValueError instead of being silently masked.
 
 	Returns:
-		str: The trinucleotide context (e.g., "ACG"). Returns "N{ref}N" on failure.
-	
+		pl.Series: Trinucleotide contexts (e.g. "ACG"). On failure, returns
+			"N{ref}N" only when ``allow_failures=True``.
+
+	Raises:
+		ValueError: If a variant's context cannot be resolved and
+			``allow_failures=False``.
 	"""
-	#  Extract columns to Python lists
 	chroms = struct_series.struct.field("chrom").to_list()
 	poss = struct_series.struct.field("pos").to_list()
 	refs = struct_series.struct.field("ref").to_list()
-	
+
+	genome = _get_fasta(fasta_path)
 	results = []
-	
-	# Open FASTA handle locally. 
-	# Since Polars runs map_batches in parallel threads, this creates 
-	# a unique file handle per thread/batch. No race conditions.
-	with pysam.FastaFile(fasta_path) as genome:
-		
-		
-		for chrom, pos, ref in zip(chroms, poss, refs):
-			try:
-				# Validation: Check chromosome existence/bounds
-				chrom_len = genome.get_reference_length(chrom)
-				
-				# 0-based logic for pysam (VCF is 1-based)
-				# Left flank: VCF pos - 2
-				# Right flank: VCF pos
-				if pos <= 1 or pos >= chrom_len:
-					results.append(f"N{ref}N")
-					continue
 
-				# Fetch 3 bases at once: (pos-2) to (pos+1)
-				# region is [start, end)
-				seq = genome.fetch(chrom, pos - 2, pos + 1)
-				
-				# Sanity check: ensure the middle base matches ref
-				if seq[1].upper() != ref.upper():
-					raise ValueError("Middle Base of Trinucleotide does not match Reference Base")
+	for chrom, pos, ref in zip(chroms, poss, refs):
+		try:
+			chrom_len = genome.get_reference_length(chrom)
 
-				results.append(seq.upper())
+			# VCF pos is 1-based; pysam.fetch is 0-based, half-open [start, end).
+			# Need pos-1 and pos+1 to exist, so require 1 < pos < chrom_len.
+			if pos <= 1 or pos >= chrom_len:
+				raise ValueError(
+					f"Variant at {chrom}:{pos} is too close to the contig edge "
+					f"to extract a trinucleotide context (contig length {chrom_len})"
+				)
 
-			except (ValueError, KeyError, IndexError):
-				results.append(f"N{ref}N")
+			seq = genome.fetch(chrom, pos - 2, pos + 1)
+
+			# Sanity check: middle base must match the reported reference allele.
+			if seq[1].upper() != ref.upper():
+				raise ValueError(
+					f"Middle base '{seq[1].upper()}' at {chrom}:{pos} does not match "
+					f"reported reference base '{ref.upper()}'"
+				)
+
+			results.append(seq.upper())
+
+		except (ValueError, KeyError, IndexError) as exc:
+			if not allow_failures:
+				raise ValueError(
+					f"Failed to extract trinucleotide context for variant "
+					f"{chrom}:{pos} {ref}: {exc}"
+				) from exc
+			results.append(f"N{ref}N")
 
 	return pl.Series(results)
 
 
+## Legacy
 def canonicalize_mutation(mutation: str) -> str:
 	"""
 	Maps a mutation to its pyrimidine-centric canonical form (e.g., G>T becomes C>A).
@@ -107,7 +158,7 @@ def canonicalize_mutation(mutation: str) -> str:
 	}
 	return complement_to_canonical.get(mutation, mutation)
 
-
+## Legacy
 def reverse_complement_seq(seq: str) -> str:
 	"""
 	Generates the reverse complement of a DNA sequence.
@@ -121,7 +172,7 @@ def reverse_complement_seq(seq: str) -> str:
 	complement = {"A": "T", "T": "A", "C": "G", "G": "C", "N": "N"}
 	return "".join(complement.get(base, base) for base in reversed(seq))
 
-
+## Legacy
 def canonicalize_context(context: str) -> str:
 	"""
 	Converts a trinucleotide context to the canonical pyrimidine reference.
@@ -157,14 +208,41 @@ def canonicalize_context(context: str) -> str:
 	return context
 
 
+# Pyrimidine-centric collapse for the six purine-ref mutation types.
+_MUTATION_CANONICAL_MAP = {
+	"G>T": "C>A",
+	"G>C": "C>G",
+	"G>A": "C>T",
+	"A>T": "T>A",
+	"A>G": "T>C",
+	"A>C": "T>G",
+}
+
+# Single-base complement (N preserved).
+_BASE_COMPLEMENT = {"A": "T", "T": "A", "C": "G", "G": "C", "N": "N"}
+
+
+def _reverse_complement_trinuc_expr(col: str) -> pl.Expr:
+	"""Polars expression: reverse-complement a length-3 context column."""
+	b0 = pl.col(col).str.slice(0, 1).replace(_BASE_COMPLEMENT)
+	b1 = pl.col(col).str.slice(1, 1).replace(_BASE_COMPLEMENT)
+	b2 = pl.col(col).str.slice(2, 1).replace(_BASE_COMPLEMENT)
+	# Reverse order: complement(base3) + complement(base2) + complement(base1)
+	return pl.concat_str([b2, b1, b0])
+
+
 def annotate_variant_context(
-	snv: pl.DataFrame, 
-	ref_fasta_path: str, 
-	sample_name: Optional[str] = None, 
+	snv: pl.DataFrame,
+	ref_fasta_path: str,
+	sample_name: Optional[str] = None,
 	c96: bool = True
 ) -> pl.DataFrame:
 	"""
 	Annotates a SNV DataFrame with mutation types and trinucleotide contexts.
+
+	When ``c96=True``, mutations and contexts are collapsed to the pyrimidine-
+	centric 96-channel canonical form using vectorized Polars expressions
+	(no per-row Python UDFs). Assumes length-3 trinucleotide contexts.
 
 	Args:
 		snv (pl.DataFrame): Input DataFrame containing variants.
@@ -175,111 +253,105 @@ def annotate_variant_context(
 	Returns:
 		pl.DataFrame: The annotated DataFrame.
 	"""
-	# Apply external filter
 	snv = snv.pipe(snv_filter)
 
 	if sample_name:
 		snv = snv.with_columns(pl.lit(sample_name).alias("sample_name"))
 
-	# Obtain mutation type i.e. SBS change e.g C>T, G>A
-	snv = snv.with_columns([
-		pl.concat_str([pl.col("ref"), pl.lit(">"), pl.col("alt")]).alias("mutation_type"),
-	])
+	# Mutation type, e.g. "C>T".
+	snv = snv.with_columns(
+		pl.concat_str([pl.col("ref"), pl.lit(">"), pl.col("alt")]).alias("mutation_type")
+	)
 
-	# Obtain mutation trinucleotide context via batch processing, 
-	# Passing the struct of columns ["chrom", "pos", "ref"] to map_batches.
-	snv = snv.with_columns([
+	# Trinucleotide context via batched pysam lookup (thread-local handle).
+	snv = snv.with_columns(
 		pl.struct(["chrom", "pos", "ref"])
 		.map_batches(
-			lambda batch: extract_trinucleotide_context(batch, ref_fasta_path), 
-			return_dtype=pl.String
+			lambda batch: extract_trinucleotide_context(batch, ref_fasta_path),
+			return_dtype=pl.String,
 		)
-		.alias("trinucleotide"),
-	])
+		.alias("trinucleotide")
+	)
 
 	if c96:
-		snv = (
-			snv.with_columns([
-				pl.col("mutation_type")
-				.map_elements(canonicalize_mutation, return_dtype=pl.String)
-				.alias("mutation_type_collapsed"),
-				
-				pl.col("trinucleotide")
-				.map_elements(canonicalize_context, return_dtype=pl.String)
-				.alias("trinuclotide_collapsed")
-			])
-			.drop(["mutation_type", "trinucleotide"])
-			.rename({
-				"mutation_type_collapsed": "mutation_type",
-				"trinuclotide_collapsed": "trinucleotide"
-			})
-		)
+		# Middle base of the trinucleotide; purine -> reverse-complement the context.
+		mid_base = pl.col("trinucleotide").str.slice(1, 1)
+		is_purine = mid_base.is_in(["G", "A"])
+
+		snv = snv.with_columns([
+			# replace() leaves non-matching (already-pyrimidine) mutations unchanged.
+			pl.col("mutation_type").replace(_MUTATION_CANONICAL_MAP).alias("mutation_type"),
+
+			pl.when(is_purine)
+			.then(_reverse_complement_trinuc_expr("trinucleotide"))
+			.otherwise(pl.col("trinucleotide"))
+			.alias("trinucleotide"),
+		])
 
 	return snv
 
+def _build_channel_template() -> pl.DataFrame:
+	"""The fixed 96-channel (mutation_type, trinucleotide) template."""
+	mutation_types = ["C>A", "C>G", "C>T", "T>A", "T>C", "T>G"]
+	bases = ["A", "C", "G", "T"]
+	channels = [
+		(mut, f"{left}{mut[0]}{right}")
+		for mut in mutation_types
+		for left in bases
+		for right in bases
+	]
+	return pl.DataFrame(channels, schema=["mutation_type", "trinucleotide"], orient="row")
 
-def build_mutation_count_matrix(snv_96c: pl.DataFrame, sample_name_col: str = "sample_name") -> pl.DataFrame:
+
+# Constructed once at module load.
+_CHANNELS_96 = _build_channel_template()
+
+
+def build_mutation_count_matrix(
+	snv_96c: pl.DataFrame,
+	sample_name_col: str = "sample_name"
+) -> pl.DataFrame:
 	"""
 	Aggregates annotated variants into a 96-channel count matrix.
 
+	Uses the module-level ``_CHANNELS_96`` template to guarantee all 96 channels
+	are present (missing channels filled with 0).
+
 	Args:
 		snv_96c (pl.DataFrame): DataFrame output from `annotate_variant_context`.
-		sample_name_col (str): Name if column with sample_name annotation, if exists.
+		sample_name_col (str): Name of the sample-name column, if present.
 
 	Returns:
-		pl.DataFrame: A matrix where rows are the Trinucleotide for each canonicalized mutations and 
-					the columns are ID Rows (Mutataion Type and Trinucleotide) and counts or counts for 
-					each sample per columns if multiple samples exist.
+		pl.DataFrame: 96-row matrix keyed on (mutation_type, trinucleotide) with a
+			'count' column, or one count column per sample if multiple samples exist.
 	"""
-	mutation_types = ["C>A", "C>G", "C>T", "T>A", "T>C", "T>G"]
-	bases = ["A", "C", "G", "T"]
-
-	# Generate all 96 combinations
-	channels = []
-	for mut in mutation_types:
-		ref_base = mut[0]
-		for left in bases:
-			for right in bases:
-				trinuc = left + ref_base + right
-				channels.append((mut, trinuc))
-
-	channels_df = pl.DataFrame(channels, schema=["mutation_type", "trinucleotide"], orient="row")
+	index_cols = ["mutation_type", "trinucleotide"]
 
 	if sample_name_col in snv_96c.columns:
 		mut_matrix_96c = (
 			snv_96c
-			.group_by(["mutation_type", "trinucleotide", sample_name_col])
+			.group_by([*index_cols, sample_name_col])
 			.len()
-			.pivot(
-				values="len",
-				index=["mutation_type", "trinucleotide"],
-				on=sample_name_col
-			)
+			.pivot(values="len", index=index_cols, on=sample_name_col)
 			.fill_null(0)
 		)
-		# Sort sample columns alphabetically
-		index_cols = ["mutation_type", "trinucleotide"]
-		sample_cols = sorted([col for col in mut_matrix_96c.columns if col not in index_cols])
-		mut_matrix_96c = mut_matrix_96c.select(index_cols + sample_cols).sort(index_cols)
-
+		sample_cols = sorted(c for c in mut_matrix_96c.columns if c not in index_cols)
+		mut_matrix_96c = mut_matrix_96c.select(index_cols + sample_cols)
 	else:
 		mut_matrix_96c = (
 			snv_96c
-			.group_by(["mutation_type", "trinucleotide"])
+			.group_by(index_cols)
 			.len()
 			.rename({"len": "count"})
-			.fill_null(0)
 		)
 
-	# Left join with the full 96-channel template to ensure no missing channels
-	mut_matrix_96c = (
-		channels_df
-		.join(mut_matrix_96c, on=["mutation_type", "trinucleotide"], how="left")
+	# Left-join onto the full template so every channel exists and ordering is fixed.
+	return (
+		_CHANNELS_96
+		.join(mut_matrix_96c, on=index_cols, how="left")
 		.fill_null(0)
-		.sort(["mutation_type", "trinucleotide"])
+		.sort(index_cols)
 	)
-
-	return mut_matrix_96c
 
 
 def plot_sbs96_signature(
@@ -320,11 +392,17 @@ def plot_sbs96_signature(
 
 	# Determine if standalone or subplot
 	if ax is None:
-		fig = plt.figure(figsize=(width, height))
-		ax = plt.gca()
 		is_standalone = True
+		if file:
+			fig = Figure(figsize=(width, height))
+			ax = fig.subplots()
+		else:
+			# Interactive display: must go through pyplot so plt.show() works.
+			fig = plt.figure(figsize=(width, height))
+			ax = fig.gca()
 	else:
 		is_standalone = False
+		fig = None
 
 	# Set theme and specific rcParams for this plot
 	sns.set_theme(style="whitegrid", color_codes=True,
@@ -353,10 +431,11 @@ def plot_sbs96_signature(
 			ax.set_xticklabels(channel96, rotation=90, ha="center", va="center", 
 							   fontsize=fonts["xtick"])
 		else:
+			ax.set_xticks([])
 			ax.set_xticklabels([])
 
 		ax.set_ylim(0, np.max(normed_sig) * 1.15)
-		ax.annotate(name, (90 - len(name), np.max(sig) * 0.95), fontsize=fonts["title"])
+		ax.annotate(name, (90 - len(name), np.max(normed_sig) * 0.95), fontsize=fonts["title"])
 		ax.set_ylabel("Frequency", fontsize=fonts["axis_label"])
 
 	# Plot Count Version
@@ -432,11 +511,9 @@ def plot_sbs96_signature(
 	ax.margins(x=0.002, y=0.002)
 
 	if is_standalone:
-		plt.tight_layout()
 		if file:
-			plt.savefig(file, bbox_inches="tight", dpi=300)
-			plt.close()
+			fig.tight_layout()
+			fig.savefig(file, bbox_inches="tight", dpi=300)
 		else:
+			fig.tight_layout()
 			plt.show()
-			plt.close()
-			
