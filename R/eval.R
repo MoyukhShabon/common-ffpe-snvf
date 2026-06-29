@@ -263,17 +263,17 @@ preprocess_sobdetector <- function(d, truths=NULL, vcf=NULL, ct_only=TRUE) {
 	# 		artiStatus: Binary classification made by SOBDetector. Values are "snv" or "artifact"
 	# 		SOB: This is the strand oreintation bias score column which ranges from 0 and 1. Exception values: "." or NaN. 
 	# variants ignored by SOBdetector have score of "."
-	d <- d[!(d$SOB == "."), ]
+	d <- d[!(d$pArtifact == "."), ]
 	# now, it's safe to convert to numeric
-	d$SOB <- as.numeric(d$SOB)
+	d$pArtifact <- as.numeric(d$pArtifact)
 	# SOBdetector score = 0 indicates that it is not artifact
 	# variants classified by SOBdetect as "snv" have score of NaN
-	d$SOB <- ifelse(is.nan(d$SOB), 0, d$SOB)
+	d$pArtifact <- ifelse(is.nan(d$pArtifact), 0, d$pArtifact)
 	### Precaution to remove the any NA Scores if present
-	d <- d[!is.na(d$SOB), ]
+	d <- d[!is.na(d$pArtifact), ]
 	# in this set the TRUE label indicates real mutation and FALSE indicates artifacts
 	# Hence, scores needs to be adjusted so that higher score represents a real mutation.
-	d$score <- -d$SOB + 1;
+	d$score <- 1 - d$pArtifact
 	# Keep only C>T variants
 	if (ct_only){
 		# Keep only C>T variants
