@@ -282,6 +282,55 @@ extract_ad <- function(vcf, sample_name, annotate_vaf=FALSE) {
 	return(d)
 }
 
+#' Extract the tumor sample name from a VCF header
+#'
+#' @description
+#' Pulls the tumor sample name from a vcfR object's header, using the
+#' `##tumor_sample=` line written by GATK Mutect2. Validates that the
+#' detected sample exists among the genotype columns.
+#'
+#' @param vcf0 (vcfR) A vcfR object as returned by vcfR::read.vcfR.
+#'
+#' @return (string) The tumor sample name.
+get_tumor_sample <- function(vcf0){
+
+	tumor_line <- grep("^##tumor_sample=", vcf0@meta, value = TRUE)
+
+	if (length(tumor_line) == 0){
+		stop(
+			"sample_name is NULL and no '##tumor_sample=' line was found in the VCF header. ",
+			"Please supply sample_name explicitly."
+		)
+	}
+
+	if (length(tumor_line) > 1){
+		warning(
+			"Multiple '##tumor_sample=' lines found in the VCF header; using the first one."
+		)
+		tumor_line <- tumor_line[1]
+	}
+
+	# Strip the '##tumor_sample=' prefix to get the sample name
+	sample_name <- sub("^##tumor_sample=", "", tumor_line)
+
+	# Sanity check: make sure the detected sample exists among the genotype columns
+	available_samples <- colnames(vcf0@gt)[-1]  # first column is FORMAT
+	if (!sample_name %in% available_samples){
+		stop(
+			sprintf(
+				"Tumor sample '%s' from header not found among VCF samples: %s",
+				sample_name,
+				paste(available_samples, collapse = ", ")
+			)
+		)
+	}
+
+	message("Using tumor sample from header: ", sample_name)
+
+	return(sample_name)
+}
+
+
 #' Read a VCF into a data.frame
 #'
 #' @description
@@ -291,6 +340,8 @@ extract_ad <- function(vcf, sample_name, annotate_vaf=FALSE) {
 #'
 #' @param vcf_path (string) Path to the VCF file.
 #' @param sample_name (string) Name to assign to the sample/column in the output.
+#'   If NULL (default), the tumor sample name is pulled from the VCF header
+#'   via get_tumor_sample().
 #'
 #' @return (data.frame) Columns:
 #'   chrom, pos, ref, alt, ad_ref, ad_alt 
@@ -299,9 +350,16 @@ extract_ad <- function(vcf, sample_name, annotate_vaf=FALSE) {
 #'
 #' @examples
 #' # read_vcf("sample.vcf", "sample1")
-read_vcf <- function(vcf_path, sample_name, extra_annot = TRUE){
+#' # read_vcf("sample.vcf")  # auto-detect tumor sample from header
+read_vcf <- function(vcf_path, sample_name = NULL, extra_annot = TRUE){
 
 	vcf0 <- read.vcfR(vcf_path, verbose = FALSE)
+
+	# If no sample_name supplied, try to pull the tumor sample from the header
+	if (is.null(sample_name)){
+		sample_name <- get_tumor_sample(vcf0)
+	}
+
 	vcf1 <- data.frame(
 		chrom = getCHROM(vcf0),
 		pos = getPOS(vcf0),
@@ -329,7 +387,7 @@ read_vcf <- function(vcf_path, sample_name, extra_annot = TRUE){
 		vcf1$depth <- with(vcf1, ad_ref + ad_alt)
 		vcf1$sample_name <- sample_name
 	} else {
-		vcf$filter <- NULL
+		vcf1$filter <- NULL
 	}
 
 	return(vcf1)
@@ -341,7 +399,7 @@ read_vcf <- function(vcf_path, sample_name, extra_annot = TRUE){
 #' @param tresh (float) posterior probability threshold above which the varaint is to be considered somatic.
 #' @return (data.frame) variants with macni posterior probability annotated.
 #' columns:  [chrom, pos, ref, alt, ref_ad, alt_ad, "macni_pp", "is_somatic"]
-run_macni <- function(vcf, sample_name, thresh=NULL, alpha.ghomo = 100, alpha.ghet = 100, beta.ghomo = 0, beta.ghet = 100) {
+run_macni <- function(vcf, sample_name=NULL, thresh=NULL, alpha.ghomo = 100, alpha.ghet = 100, beta.ghomo = 0, beta.ghet = 100) {
 
 	data <- read_vcf(vcf, sample_name)
 
