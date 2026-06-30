@@ -291,15 +291,15 @@ def make_sample_info(
 
 	info = {
 		"sample_name": sample_name,
-		"mutation_file": mut_info_path,
-		"bam_file": bam_path,
+		"mutation_file": str(mut_info_path),
+		"bam_file": str(bam_path),
 		"read_length": read_length,
 		"adapter_1": adapter_1,
 		"adapter_2": adapter_2, # Can be None/NA
 		"genome_build": genome_build, # e.g. "hg38" or "Human"
 		"panel_name": "TOP",
-		"ref_genome": ref_path, # Path to fasta if needed for CRAM
-		"simple_repeat_bed": simple_repeat_path # Optional
+		"ref_genome": str(ref_path), # Path to fasta if needed for CRAM
+		"simple_repeat_bed": str(simple_repeat_path) # Optional
 	}
 
 	return pl.DataFrame(info)
