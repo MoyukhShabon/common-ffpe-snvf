@@ -1,0 +1,123 @@
+#!/bin/bash
+
+set -euo pipefail
+
+bam_path=$1
+vcf_path=$2
+outdir=$3
+ref=$4
+
+mkdir -p "$outdir"
+
+# Helper: format seconds as Hh Mm Ss
+format_duration() {
+    local total=$1
+    local h=$(( total / 3600 ))
+    local m=$(( (total % 3600) / 60 ))
+    local s=$(( total % 60 ))
+    printf '%dh%02dm%02ds' "${h}" "${m}" "${s}"
+}
+
+vcf_name=$(basename "$vcf_path")
+sample_name=${vcf_name%%.*}
+
+if [[ ! -f "$bam_path" ]]; then
+    echo "BAM not found: $bam_path" >&2
+    exit 2
+fi
+if [[ ! -f "$vcf_path" ]]; then
+    echo "VCF not found: $vcf_path" >&2
+    exit 2
+fi
+if [[ ! -f "$ref" ]]; then
+    echo "Reference not found: $ref" >&2
+    exit 2
+fi
+
+# FIFA lives in its own environment. The outer SLURM job runs pdlazy from the
+# bio environment; each per-sample script switches to FIFA here.
+source "${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
+conda activate FIFA
+
+if ! command -v fifa >/dev/null 2>&1; then
+    echo "fifa command not found after activating FIFA" >&2
+    exit 3
+fi
+
+threads=${FIFA_THREADS:-1}
+cohort=${FIFA_COHORT:-FFPE}
+models=${FIFA_MODEL:-NYGC1}
+output_format=${FIFA_OUTPUT_FORMAT:-both}
+
+echo "inputs:" >&2
+echo "  bam: $bam_path" >&2
+echo "  vcf: $vcf_path" >&2
+echo "  ref: $ref" >&2
+echo "  outdir: $outdir" >&2
+echo "  threads: $threads" >&2
+echo "  model(s): $models" >&2
+echo "  output_format: $output_format" >&2
+
+START_EPOCH=$(date +%s)
+START_ISO=$(date -u -d "@${START_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
+
+fifa extract \
+    -s "$sample_name" \
+    -v "$vcf_path" \
+    -b "$bam_path" \
+    -r "$ref" \
+    -c "$cohort" \
+    -n "$threads" \
+    -o "$outdir"
+
+features="$outdir/${sample_name}_extracted_features.csv"
+if [[ ! -s "$features" ]]; then
+    echo "FIFA extraction did not produce $features" >&2
+    exit 4
+fi
+
+# shellcheck disable=SC2086
+fifa predict \
+    -s "$sample_name" \
+    -v "$vcf_path" \
+    -f "$features" \
+    -o "$outdir" \
+    -m $models \
+    --output-format "$output_format"
+
+if [[ "$output_format" == "vcf" || "$output_format" == "both" ]]; then
+    if [[ ! -s "$outdir/${sample_name}.fifa.vcf" ]]; then
+        echo "FIFA prediction did not produce $outdir/${sample_name}.fifa.vcf" >&2
+        exit 5
+    fi
+fi
+if [[ "$output_format" == "tsv" || "$output_format" == "both" ]]; then
+    if [[ ! -s "$outdir/${sample_name}.fifa.tsv" ]]; then
+        echo "FIFA prediction did not produce $outdir/${sample_name}.fifa.tsv" >&2
+        exit 5
+    fi
+fi
+
+echo "Finished FIFA filtering"
+echo -e "\tTSV: $outdir/${sample_name}.fifa.tsv"
+echo -e "\tVCF: $outdir/${sample_name}.fifa.vcf"
+
+END_EPOCH=$(date +%s)
+END_ISO=$(date -u -d "@${END_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
+DURATION_S=$(( END_EPOCH - START_EPOCH ))
+DURATION_H=$(format_duration "${DURATION_S}")
+
+RUNTIME_TSV="${outdir}/${sample_name}.runtime.tsv"
+{
+    printf 'sample_name\tstart_time_utc\tend_time_utc\tduration_seconds\tduration_human\n'
+    printf '%s\t%s\t%s\t%s\t%s\n' \
+        "${sample_name}" \
+        "${START_ISO}" \
+        "${END_ISO}" \
+        "${DURATION_S}" \
+        "${DURATION_H}"
+} > "${RUNTIME_TSV}"
+
+echo
+echo "Runtime: ${DURATION_H} (${DURATION_S}s)"
+echo "Wrote: ${RUNTIME_TSV}"
