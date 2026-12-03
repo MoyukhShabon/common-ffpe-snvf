@@ -27,7 +27,8 @@ MODEL_COLORS <- c(
 	"Ideafix"     = "#4DAF4A", # Solid Green      
 	"FFPolish"    = "#984EA3",  # Solid Purple
 	"FFPErase"    = "#a04300", # Solid Brown
-	"FIREVAT"     = "#b8266f"
+	"FIREVAT"     = "#b8266f", # Magenta
+	"FIFA"        = "#00A6A6"  # Teal
 )
 # High opacity for MOBSNVF and reference VAFSNVF, lower for others
 MODEL_ALPHAS <- c(
@@ -39,7 +40,8 @@ MODEL_ALPHAS <- c(
 	"Ideafix" = 0.6,
 	"FFPolish" = 0.6,
 	"FFPErase" = 0.6,
-	"FIREVAT" = 0.6
+	"FIREVAT" = 0.6,
+	"FIFA" = 0.6
 )
 
 #' Function to check if the roc and prc coordinate table is from the same sample and returns sample name if they match
@@ -88,12 +90,29 @@ get_baseline_precision <- function(dir, sample_name) {
 	}
 
 	path <- if (grepl("all-", sample_name) & grepl("-samples", sample_name)) {
-		file.path(dir, "model-scores_truths", paste0(sample_name, "_mobsnvf-scores_truths.tsv"))
+		file.path(dir, "model-scores_truths", paste0(sample_name, "_mobsnvf-scores_truths.parquet"))
 	} else {
-		file.path(dir, "model-scores_truths", sample_name, paste0(sample_name, "_mobsnvf-scores_truths.tsv"))
+		file.path(dir, "model-scores_truths", sample_name, paste0(sample_name, "_mobsnvf-scores_truths.parquet"))
+	}
+	legacy_path <- sub("\\.parquet$", ".tsv", path)
+
+	if (file.exists(path)) {
+		df <- as.data.frame(arrow::read_parquet(path))
+	} else if (file.exists(legacy_path)) {
+		df <- read_delim_arrow(legacy_path, delim = "\t")
+	} else {
+		stop(sprintf(
+			"Table for sample '%s' with ground truth not found at: %s",
+			sample_name, path
+		))
 	}
 
-	df <- .read_file(path)
+	if (!is.logical(df$truth)) {
+		stop(sprintf(
+			"Ground truth column is not logical (got %s) in file: %s",
+			typeof(df$truth), path
+		))
+	}
 	baseline_precision <- mean(df$truth)
 	return(baseline_precision)
 }

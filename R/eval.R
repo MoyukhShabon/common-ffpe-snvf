@@ -5,10 +5,38 @@
 library(io)
 library(precrec)
 library(tidyr)
+library(arrow)
 
 
 # A list of Chromosomes 1-22, X and Y
 standard_chromosomes <- paste0("chr", c(1:22, "X", "Y"))
+
+
+#' Build the score/truth table filename for a model and sample.
+scores_truth_filename <- function(sample_name, model_name, ext = "parquet") {
+	sprintf("%s_%s-scores_truths.%s", sample_name, model_name, ext)
+}
+
+
+#' Write a score/truth table as parquet to avoid losing precision.
+write_scores_truth <- function(d, path) {
+	arrow::write_parquet(as.data.frame(d), path)
+}
+
+
+#' Read a score/truth table, preferring parquet and falling back to legacy TSV.
+read_scores_truth <- function(path) {
+	if (file.exists(path)) {
+		return(as.data.frame(arrow::read_parquet(path)))
+	}
+
+	legacy_path <- sub("\\.parquet$", ".tsv", path)
+	if (file.exists(legacy_path)) {
+		return(read.delim(legacy_path))
+	}
+
+	NULL
+}
 
 
 #' Read variants from a VCF File
@@ -107,11 +135,11 @@ adaptive_fdr_cut <- function(q, fp.cut) {
 	if (length(under) > 0) {
 		top <- under[length(under)];
 		pred <- logical(n);
-		##### select the top significant results
+		# select the top significant results
 		pred[idx[1:top]] <- TRUE;
 		pred
 	} else {
-		##### none passes
+		# none passes
 		rep(FALSE, n)
 	}
 }
@@ -181,9 +209,10 @@ construct_ground_truth <- function(annot_d, tissue, vcf.dir){
 preprocess_mobsnvf <- function(d, truths=NULL, vcf=NULL) {
 	# mobsnvf sets FOBP to NA for variants that are not C>T
 	d <- d[!is.na(d$FOBP), ];
-	# lower score signifies real mutation:  
-	# hence, we flip scores to make higher score signify a real mutation
-	d$score <- -d$FOBP + 1;
+	# lower FOBP signifies real mutation.
+	# Use the negative artifact probability instead of (1 - FOBP) so tiny
+	# probabilities are not lost to floating-point cancellation.
+	d$score <- -d$FOBP;
 	if (!is.null(vcf)){
 		d <- restore_snvs(d, vcf)
 	}
@@ -220,7 +249,7 @@ preprocess_vafsnvf <- function(d, truths=NULL, vcf=NULL) {
 #' @return [data.frame] with score and truth annotation
 preprocess_ideafix <- function(d, truths=NULL, vcf=NULL) {
 	d <- d[!is.na(d$deam_score), ]
-	d$score <- -d$deam_score + 1
+	d$score <- -d$deam_score
 	if (!is.null(vcf)){
 		d <- restore_snvs(d, vcf)
 	}
@@ -273,7 +302,8 @@ preprocess_sobdetector <- function(d, truths=NULL, vcf=NULL, ct_only=TRUE) {
 	d <- d[!is.na(d$pArtifact), ]
 	# in this set the TRUE label indicates real mutation and FALSE indicates artifacts
 	# Hence, scores needs to be adjusted so that higher score represents a real mutation.
-	d$score <- 1 - d$pArtifact
+	# Use -pArtifact rather than (1 - pArtifact) to preserve tiny probabilities.
+	d$score <- -d$pArtifact
 	# Keep only C>T variants
 	if (ct_only){
 		# Keep only C>T variants
@@ -341,7 +371,8 @@ preprocess_ffperase <- function(d, truths=NULL, ct_only=TRUE){
 	names(d)[names(d) == "chr"] <- "chrom"
 	names(d)[names(d) == "start"] <- "pos"
 	# Score is converted from P_artifact to P_mutation
-	d$score <- 1-d$artifact_raw_predicts
+	# Use -artifact probability to preserve tiny values.
+	d$score <- -d$artifact_raw_predicts
 	d <- d[!is.na(d$score), ]
 	if (ct_only){
 		d <- ct_filter(d)
@@ -362,6 +393,31 @@ preprocess_firevat <- function(d, truths=NULL, ct_only=TRUE){
 	names(d)[names(d) == "score_firevat"] <- "score"
 	if (ct_only){
 		d <- ct_filter(d)
+	}
+	if (!is.null(truths)){
+		d <- add_id(d);
+		d <- annotate_truth(d, truths)
+	}
+	return(d)
+}
+
+
+#' Preprocess FIFA results
+#' @param d [data.frame] of FIFA variant annotation (TSV/parquet table)
+#' @param truths [data.frame] of ground-truth variants (optional)
+#' @param vcf [data.frame] (optional)
+#' @param ct_only [logical] keep only C>T variants (default: FALSE)
+#' @return [data.frame] with score and truth annotation
+preprocess_fifa <- function(d, truths=NULL, vcf=NULL, ct_only=FALSE){
+	names(d) <- tolower(names(d))
+	# FIFA's `probability` is P(real), so higher already means more likely real.
+	d <- d[!is.na(d$probability), ]
+	d$score <- d$probability
+	if (ct_only){
+		d <- ct_filter(d)
+	}
+	if (!is.null(vcf)){
+		d <- restore_snvs(d, vcf)
 	}
 	if (!is.null(truths)){
 		d <- add_id(d);
@@ -403,6 +459,9 @@ preprocess_filter <- function(snvf_res, model_name, ground_truth=NULL) {
 	}
 	if(grepl("firevat", model_name)){
 		return(preprocess_firevat(snvf_res, truths=ground_truth))
+	}
+	if(model_name == "fifa"){
+		return(preprocess_fifa(snvf_res, truths=ground_truth))
 	}
 	stop("Unknown model name provided for preprocessing.")
 }
@@ -459,7 +518,10 @@ write_sample_eval <- function(score_truth_d, eval_res_list, outdir_root, sample_
 	# Saving the variant set with scores and ground truth labels for each sample
 	out_dir <- file.path(outdir_root, "model-scores_truths", sample_name)
 	dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-	qwrite(score_truth_d, file.path(out_dir, sprintf("%s_%s-scores_truths.tsv", sample_name, model_name)))
+	write_scores_truth(
+		score_truth_d,
+		file.path(out_dir, scores_truth_filename(sample_name, model_name))
+	)
 	
 	if (!is.null(eval_res_list)){
 		# Create output directory for roc prc and auc evaluation
@@ -485,7 +547,10 @@ write_overall_eval <- function(score_truth_d, result_obj, outdir_root, sample_na
 	eval_outdir <- file.path(outdir_root, "roc-prc-auc", "precrec")	
 	
 	dir.create(score_truth_outdir, recursive = TRUE, showWarnings = FALSE)
-	qwrite(score_truth_d, file.path(score_truth_outdir, sprintf("%s_%s-scores_truths.tsv", sample_name, model_name)))
+	write_scores_truth(
+		score_truth_d,
+		file.path(score_truth_outdir, scores_truth_filename(sample_name, model_name))
+	)
 	
 	dir.create(eval_outdir, recursive = TRUE, showWarnings = FALSE)
 	qwrite(result_obj$eval, file.path(eval_outdir, sprintf("%s_%s_precrec_eval.rds", sample_name, model_name)))
