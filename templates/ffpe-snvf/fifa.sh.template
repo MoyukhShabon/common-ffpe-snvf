@@ -46,7 +46,7 @@ fi
 
 threads=${FIFA_THREADS:-1}
 cohort=${FIFA_COHORT:-FFPE}
-models=${FIFA_MODEL:-NYGC1}
+models=${FIFA_MODEL:-NYGC1 NYGC2 HTMCP BLGSP}
 output_format=${FIFA_OUTPUT_FORMAT:-both}
 
 echo "inputs:" >&2
