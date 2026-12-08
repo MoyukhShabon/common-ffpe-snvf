@@ -22,9 +22,10 @@ library(io)
 MODEL_COLORS <- c(
 	"MOBSNVF"     = "#E41A1C", # Crimson Red      
 	"VAFSNVF"     = "#FF7F00", # Standard Orange      
-	"GATK-OBMM"   = "#FFC020", # Golden Yellow    
+	"GATK-LROM"   = "#FFC020", # Golden Yellow    
+	"GATK-FBOB"   = "#006400", # Dark Green
 	"SOBDetector" = "#377EB8", # Solid Blue      
-	"Ideafix"     = "#4DAF4A", # Solid Green      
+	"Ideafix"     = "#8DD35F", # Light Green      
 	"FFPolish"    = "#984EA3",  # Solid Purple
 	"FFPErase"    = "#a04300", # Solid Brown
 	"FIREVAT"     = "#b8266f", # Magenta
@@ -34,7 +35,8 @@ MODEL_COLORS <- c(
 MODEL_ALPHAS <- c(
 	"MOBSNVF" = 0.9,
 	"VAFSNVF" = 0.9,
-	"GATK-OBMM" = 0.6,
+	"GATK-LROM" = 0.6,
+	"GATK-FBOB" = 0.6,
 	"SOBDetector" = 0.6,
 	"MicroSEC" = 0.6,
 	"Ideafix" = 0.6,
@@ -101,10 +103,13 @@ get_baseline_precision <- function(dir, sample_name) {
 	} else if (file.exists(legacy_path)) {
 		df <- read_delim_arrow(legacy_path, delim = "\t")
 	} else {
-		stop(sprintf(
-			"Table for sample '%s' with ground truth not found at: %s",
+		# No baseline score/truth table for this sample (e.g. the baseline
+		# model has no output for this variant set). Warn and skip the line.
+		warning(sprintf(
+			"Baseline precision table for sample '%s' not found at %s; omitting baseline line.",
 			sample_name, path
-		))
+		), call. = FALSE)
+		return(NULL)
 	}
 
 	if (!is.logical(df$truth)) {
