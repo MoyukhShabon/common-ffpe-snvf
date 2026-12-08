@@ -134,7 +134,7 @@ RUN_ID="${SAMPLE_NAME}"
 mkdir -p "${RUN_DIR}"
 
 # ---- Isolate Nextflow's .nextflow metadata (history/cache) per sample ----
-export NXF_CACHE_DIR="$(readlink -f "${RUN_DIR}")/.nextflow"
+export NXF_CACHE_DIR="${RUN_DIR}/.nextflow"
 mkdir -p "${NXF_CACHE_DIR}"
 
 # ---- Runtime tracking output ----
