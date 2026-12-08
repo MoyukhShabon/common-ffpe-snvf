@@ -1,0 +1,62 @@
+#!/bin/bash
+
+# GATK FilterByOrientationBias (FFPE deamination, C/T) wrapper.
+# Arguments: bam_path vcf_path outdir ref
+set -eo pipefail
+
+bam_path=$1
+vcf_path=$2
+outdir=$3
+ref=$4
+
+mkdir -p "$outdir"
+
+sample_name=$(basename "$vcf_path")
+sample_name=${sample_name%%.*}
+
+set +u
+source "${CONDA_SH:-$HOME/miniconda3/etc/profile.d/conda.sh}"
+conda activate gatk4141
+set -u
+
+artifact_prefix="$outdir/${sample_name}.csam"
+detail_metrics="${artifact_prefix}.pre_adapter_detail_metrics.txt"
+
+if [[ ! -s "$detail_metrics" ]]; then
+	gatk CollectSequencingArtifactMetrics \
+		-R "$ref" \
+		-I "$bam_path" \
+		-O "$artifact_prefix" \
+		--FILE_EXTENSION ".txt" \
+		--VALIDATION_STRINGENCY LENIENT
+fi
+
+fbob_vcf="$outdir/${sample_name}.fbob.vcf.gz"
+
+gatk FilterByOrientationBias \
+	-R "$ref" \
+	-V "$vcf_path" \
+	--artifact-modes 'C/A' \
+	--artifact-modes 'C/G' \
+	--artifact-modes 'C/T' \
+	--artifact-modes 'T/A' \
+	--artifact-modes 'T/C' \
+	--artifact-modes 'T/G' \
+	-P "$detail_metrics" \
+	-O "$fbob_vcf"
+
+samples=$(bcftools query -l "$fbob_vcf")
+if echo "$samples" | grep -qx "$sample_name"; then
+	sample_sel="$sample_name"
+else
+	sample_sel=$(echo "$samples" | head -n 1)
+fi
+
+{
+	printf 'chrom\tpos\tref\talt\tfilter\tobp\tobf\tobq\n'
+	bcftools query -s "$sample_sel" \
+		-f '%CHROM\t%POS\t%REF\t%ALT\t%FILTER[\t%OBP\t%OBF\t%OBQ]\n' "$fbob_vcf"
+} > "$outdir/${sample_name}.gatk-fbob.tsv"
+
+echo "Finished GATK FilterByOrientationBias"
+echo -e "\tTSV: $outdir/${sample_name}.gatk-fbob.tsv"
