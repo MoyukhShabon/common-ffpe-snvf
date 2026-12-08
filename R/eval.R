@@ -361,6 +361,36 @@ preprocess_gatk_obmm <- function(d, truths=NULL, ct_only=TRUE){
 	return(d)
 }
 
+#' Preprocess GATK FilterByOrientationBias results
+#' @param d [data.frame] of FBOB variant annotations
+#' @param truths [data.frame] of ground-truth variants (optional)
+#' @param ct_only [logical] keep only C>T variants (default: TRUE)
+#' @return [data.frame] with score and truth annotation
+preprocess_gatk_fbob <- function(d, truths=NULL, ct_only=TRUE){
+	names(d) <- tolower(names(d))
+	# FBOB's per-variant OBP behaves as an artifact probability: higher OBP
+	# means more orientation-bias evidence. Negate it (as MOBSNVF does with
+	# FOBP) so that higher score = more likely a real call.
+	if ("obp" %in% names(d)) {
+		d$score <- -suppressWarnings(as.numeric(d$obp))
+	} else if ("obf" %in% names(d)) {
+		d$score <- 1 - suppressWarnings(as.numeric(d$obf))
+	} else {
+		d$score <- ifelse(grepl("orientation_bias", d$filter, ignore.case=TRUE), 0, 1)
+	}
+	d <- d[!is.na(d$score), ]
+	if (ct_only){
+		# Keep only C>T variants
+		d <- ct_filter(d)
+	}
+	if (!is.null(truths)){
+		d <- add_id(d);
+		d <- annotate_truth(d, truths)
+	}
+	return(d)
+}
+
+
 #' Preprocess FFPErase results
 #' @param d [data.frame] of FFPErase variant annotation
 #' @param truths [data.frame] of ground-truth variants (optional)
@@ -447,6 +477,9 @@ preprocess_filter <- function(snvf_res, model_name, ground_truth=NULL) {
 	}
 	if(model_name == "gatk-obmm"){
 		return(preprocess_gatk_obmm(snvf_res, truths=ground_truth))
+	}
+	if(model_name == "gatk-fbob"){
+		return(preprocess_gatk_fbob(snvf_res, truths=ground_truth))
 	}
 	if(model_name == "ffpolish"){
 		return(preprocess_ffpolish(snvf_res, truths=ground_truth))
