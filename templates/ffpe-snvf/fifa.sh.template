@@ -7,6 +7,10 @@ vcf_path=$2
 outdir=$3
 ref=$4
 
+vcf_name=$(basename "$vcf_path")
+file_sample_name=${vcf_name%%.*}
+output_prefix=${5:-$file_sample_name}
+
 mkdir -p "$outdir"
 
 # Helper: format seconds as Hh Mm Ss
@@ -17,9 +21,6 @@ format_duration() {
     local s=$(( total % 60 ))
     printf '%dh%02dm%02ds' "${h}" "${m}" "${s}"
 }
-
-vcf_name=$(basename "$vcf_path")
-sample_name=${vcf_name%%.*}
 
 if [[ ! -f "$bam_path" ]]; then
     echo "BAM not found: $bam_path" >&2
@@ -47,13 +48,49 @@ fi
 threads=${FIFA_THREADS:-1}
 cohort=${FIFA_COHORT:-FFPE}
 models=${FIFA_MODEL:-NYGC1 NYGC2 HTMCP BLGSP}
-output_format=${FIFA_OUTPUT_FORMAT:-both}
+output_format=${FIFA_OUTPUT_FORMAT:-tsv}
+
+# Pick a VCF sample-column candidate. FIFA itself resolves the final column
+# using ##tumor_sample / ##normal_sample, so this only needs to provide a
+# sensible candidate for single- and multi-sample VCFs.
+get_vcf_samples() {
+    if command -v bcftools >/dev/null 2>&1; then
+        bcftools query -l "$vcf_path"
+    elif [[ "$vcf_path" == *.gz ]]; then
+        gzip -cd "$vcf_path" | awk '/^#CHROM/{for (i=10; i<=NF; i++) print $i; exit}'
+    else
+        awk '/^#CHROM/{for (i=10; i<=NF; i++) print $i; exit}' "$vcf_path"
+    fi
+}
+
+mapfile -t vcf_samples < <(get_vcf_samples)
+if (( ${#vcf_samples[@]} == 0 )); then
+    echo "ERROR: could not determine VCF sample column(s) for $vcf_path" >&2
+    exit 6
+fi
+
+fifa_sample=""
+for s in "${vcf_samples[@]}"; do
+    if [[ "$s" == "$file_sample_name" ]]; then
+        fifa_sample="$s"
+        break
+    fi
+done
+if [[ -z "$fifa_sample" ]]; then
+    fifa_sample="${vcf_samples[0]}"
+fi
+
+if (( ${#vcf_samples[@]} > 1 )); then
+    echo "INFO: VCF has ${#vcf_samples[@]} samples; candidate for FIFA: $fifa_sample" >&2
+fi
 
 echo "inputs:" >&2
 echo "  bam: $bam_path" >&2
 echo "  vcf: $vcf_path" >&2
 echo "  ref: $ref" >&2
 echo "  outdir: $outdir" >&2
+echo "  output prefix: $output_prefix" >&2
+echo "  sample candidate: $fifa_sample" >&2
 echo "  threads: $threads" >&2
 echo "  model(s): $models" >&2
 echo "  output_format: $output_format" >&2
@@ -62,15 +99,16 @@ START_EPOCH=$(date +%s)
 START_ISO=$(date -u -d "@${START_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
 
 fifa extract \
-    -s "$sample_name" \
+    -s "$fifa_sample" \
     -v "$vcf_path" \
     -b "$bam_path" \
     -r "$ref" \
     -c "$cohort" \
     -n "$threads" \
-    -o "$outdir"
+    -o "$outdir" \
+    --output-prefix "$output_prefix"
 
-features="$outdir/${sample_name}_extracted_features.csv"
+features="$outdir/${output_prefix}_extracted_features.csv"
 if [[ ! -s "$features" ]]; then
     echo "FIFA extraction did not produce $features" >&2
     exit 4
@@ -78,40 +116,45 @@ fi
 
 # shellcheck disable=SC2086
 fifa predict \
-    -s "$sample_name" \
+    -s "$fifa_sample" \
     -v "$vcf_path" \
     -f "$features" \
     -o "$outdir" \
+    --output-prefix "$output_prefix" \
     -m $models \
     --output-format "$output_format"
 
 if [[ "$output_format" == "vcf" || "$output_format" == "both" ]]; then
-    if [[ ! -s "$outdir/${sample_name}.fifa.vcf" ]]; then
-        echo "FIFA prediction did not produce $outdir/${sample_name}.fifa.vcf" >&2
+    if [[ ! -s "$outdir/${output_prefix}.fifa.vcf" ]]; then
+        echo "FIFA prediction did not produce $outdir/${output_prefix}.fifa.vcf" >&2
         exit 5
     fi
 fi
 if [[ "$output_format" == "tsv" || "$output_format" == "both" ]]; then
-    if [[ ! -s "$outdir/${sample_name}.fifa.tsv" ]]; then
-        echo "FIFA prediction did not produce $outdir/${sample_name}.fifa.tsv" >&2
+    if [[ ! -s "$outdir/${output_prefix}.fifa.tsv" ]]; then
+        echo "FIFA prediction did not produce $outdir/${output_prefix}.fifa.tsv" >&2
         exit 5
     fi
 fi
 
 echo "Finished FIFA filtering"
-echo -e "\tTSV: $outdir/${sample_name}.fifa.tsv"
-echo -e "\tVCF: $outdir/${sample_name}.fifa.vcf"
+if [[ "$output_format" == "tsv" || "$output_format" == "both" ]]; then
+    echo -e "\tTSV: $outdir/${output_prefix}.fifa.tsv"
+fi
+if [[ "$output_format" == "vcf" || "$output_format" == "both" ]]; then
+    echo -e "\tVCF: $outdir/${output_prefix}.fifa.vcf"
+fi
 
 END_EPOCH=$(date +%s)
 END_ISO=$(date -u -d "@${END_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
 DURATION_S=$(( END_EPOCH - START_EPOCH ))
 DURATION_H=$(format_duration "${DURATION_S}")
 
-RUNTIME_TSV="${outdir}/${sample_name}.runtime.tsv"
+RUNTIME_TSV="${outdir}/${output_prefix}.runtime.tsv"
 {
     printf 'sample_name\tstart_time_utc\tend_time_utc\tduration_seconds\tduration_human\n'
     printf '%s\t%s\t%s\t%s\t%s\n' \
-        "${sample_name}" \
+        "${output_prefix}" \
         "${START_ISO}" \
         "${END_ISO}" \
         "${DURATION_S}" \

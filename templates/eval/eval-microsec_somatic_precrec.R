@@ -76,11 +76,11 @@ combine_snv_score_truth <- function(ffpe_tumoral_annot, sample_name_col, variant
 			sample_name <- ffpe_tumoral_annot[i, sample_name_col]
 			wtype <- ffpe_tumoral_annot[i, variant_caller_col]
 			message(sprintf("	%s", sample_name))
-			path <- file.path(score_truth_outdir, sample_name, sprintf("%s_%s-scores_truths.tsv", sample_name, model_name))
-			if (!file.exists(path)){
+			path <- file.path(score_truth_outdir, sample_name, sprintf("%s_%s-scores_truths.parquet", sample_name, model_name))
+			d <- read_scores_truth(path)
+			if (is.null(d)){
 				message(sprintf("		Warning: %s was not was not found. SKIPPING", path))
 			} else {
-				d <- read.delim(path)
 				d$sample_name <- sample_name
 				d$workflow_type <- wtype
 				d

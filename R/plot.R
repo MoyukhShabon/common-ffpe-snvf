@@ -29,7 +29,8 @@ MODEL_COLORS <- c(
 	"FFPolish"    = "#984EA3",  # Solid Purple
 	"FFPErase"    = "#a04300", # Solid Brown
 	"FIREVAT"     = "#b8266f", # Magenta
-	"FIFA"        = "#00A6A6"  # Teal
+	"FIFA"        = "#00A6A6", # Teal
+	"MicroSEC"    = "#A65628"  # Brown
 )
 # High opacity for MOBSNVF and reference VAFSNVF, lower for others
 MODEL_ALPHAS <- c(
@@ -49,14 +50,22 @@ MODEL_ALPHAS <- c(
 #' Function to check if the roc and prc coordinate table is from the same sample and returns sample name if they match
 #' @param roc_path (string) | path to roc coordinates table
 #' @param prc_path (string) | path to prc coordinates table
-#' @param roc_suffix (string) | default: "_all-models_roc_coordinates.tsv" | roc coordinates table suffix after sample name
-#' @param prc_suffix (string) | default: "_all-models_prc_coordinates.tsv" | prc coordinates table suffix after sample name
+#' @param roc_suffix (string) | default: "_all-models_roc_coordinates" | roc coordinates table suffix after sample name
+#' @param prc_suffix (string) | default: "_all-models_prc_coordinates" | prc coordinates table suffix after sample name
 #' @return (string) name of the sample
+#' The table extension (.tsv or .parquet) is ignored when matching suffixes.
 #' To be used by **/eval{...}/plot.R
-match_return_sample_name <- function(roc_path, prc_path, roc_suffix = "_all-models_roc_coordinates.tsv", prc_suffix = "_all-models_prc_coordinates.tsv"){
+match_return_sample_name <- function(roc_path, prc_path, roc_suffix = "_all-models_roc_coordinates", prc_suffix = "_all-models_prc_coordinates"){
 
-	sample_name_roc <- gsub(roc_suffix, "", basename(roc_path), fixed = TRUE)
-	sample_name_prc <- gsub(prc_suffix, "", basename(prc_path), fixed = TRUE)
+	strip_coordinate_suffix <- function(path, suffix) {
+		path <- basename(path)
+		path <- sub("\\.(tsv|parquet)$", "", path)
+		suffix <- sub("\\.(tsv|parquet)$", "", suffix)
+		gsub(suffix, "", path, fixed = TRUE)
+	}
+
+	sample_name_roc <- strip_coordinate_suffix(roc_path, roc_suffix)
+	sample_name_prc <- strip_coordinate_suffix(prc_path, prc_suffix)
 	
 	if (sample_name_roc != sample_name_prc) {
 		stop(paste("Mismatch found... '", 
@@ -69,8 +78,9 @@ match_return_sample_name <- function(roc_path, prc_path, roc_suffix = "_all-mode
 
 #' Compute baseline precision (positive-class prevalence) from a sample's ground truth TSV.
 #' @param dir `character(1)`. The directory in which model-scores_truth exisit.
-#' @param sample_name `character(1)`. Sample identifier used to locate the `model-scores_truths/.../<sample_name>_mobsnvf-scores_truths.tsv` file.
-#'   If it contains `"all-samples"`, the file is read from the top-level `model-scores_truths/` directory instead of a per-sample subfolder.
+#' @param sample_name `character(1)`. Sample identifier used to locate the `model-scores_truths/.../<sample_name>_mobsnvf-scores_truths.parquet` file
+#'   (legacy `.tsv` tables are also supported). If it contains `"all-samples"`, the file is read from the
+#'   top-level `model-scores_truths/` directory instead of a per-sample subfolder.
 #' @return `numeric(1)` in `[0, 1]`: mean of the logical `truth` column.
 #' To be used by **/eval{...}/plot.R
 get_baseline_precision <- function(dir, sample_name) {
@@ -91,7 +101,7 @@ get_baseline_precision <- function(dir, sample_name) {
 		return(df)
 	}
 
-	path <- if (grepl("all-", sample_name) & grepl("-samples", sample_name)) {
+	path <- if (grepl("all", sample_name) & grepl("samples", sample_name)) {
 		file.path(dir, "model-scores_truths", paste0(sample_name, "_mobsnvf-scores_truths.parquet"))
 	} else {
 		file.path(dir, "model-scores_truths", sample_name, paste0(sample_name, "_mobsnvf-scores_truths.parquet"))

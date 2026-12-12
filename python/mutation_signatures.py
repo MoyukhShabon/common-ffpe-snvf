@@ -17,6 +17,9 @@ Dependencies:
 Author: Moyukh Shabon Khan
 """
 
+import os
+os.environ["POLARS_MAX_THREADS"] = "1"
+
 import math
 from typing import Optional
 

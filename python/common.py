@@ -23,7 +23,7 @@ def return_path_if_exists(path: str, abs=False) -> str:
 	else:
 		raise FileNotFoundError(f"File not found: {path}")
 
-def read_variants(path:str, columns: list = ["#CHROM", "POS", "REF", "ALT"]) -> pl.DataFrame:
+def read_variants(path:str, columns: list = ["#CHROM", "POS", "REF", "ALT"], infer_schema_length=1000) -> pl.DataFrame:
 	"""
 	Reads Variants from a VCF file into a Polars DataFrame.
 	By default, only reads essential columns.
@@ -39,7 +39,7 @@ def read_variants(path:str, columns: list = ["#CHROM", "POS", "REF", "ALT"]) -> 
 	:rtype: DataFrame
 	"""
 	variants = (
-		pl.read_csv(path, separator="\t", comment_prefix="##", infer_schema_length=1000, columns=columns, null_values=["."])
+		pl.read_csv(path, separator="\t", comment_prefix="##", infer_schema_length=infer_schema_length, columns=columns, null_values=["."])
 		.rename(lambda x: x.lstrip("#").lower())
 		.with_columns(pl.col("chrom").str.strip_chars())
 		.with_columns(pl.col("alt").str.split(","))

@@ -1,5 +1,6 @@
 ## This script is used to make ROC and PRC plots from the evaluation results aggregated using combine_results.R
 source("../../common-ffpe-snvf/R/plot.R")
+source("../../common-ffpe-snvf/R/eval.R")
 
 dset_dirs <- c(
 	"."
@@ -22,8 +23,8 @@ for (dir in dset_dirs){
 	outdir_root <- file.path(dir, "plots_publication")
 
 	## Make a vector with paths to all the precrec eval objects
-	roc_coord_paths <- sort(list.files(file.path(dir, "roc-prc-auc/precrec"), pattern = "all-models_roc_coordinates.tsv", recursive = TRUE, full.names = TRUE))
-	prc_coord_paths <- sort(list.files(file.path(dir, "roc-prc-auc/precrec"), pattern = "all-models_prc_coordinates.tsv", recursive = TRUE, full.names = TRUE))
+	roc_coord_paths <- list_coordinates(file.path(dir, "roc-prc-auc/precrec"), "all-models_roc_coordinates")
+	prc_coord_paths <- list_coordinates(file.path(dir, "roc-prc-auc/precrec"), "all-models_prc_coordinates")
 
 	## Plot display size parameters for debugging
 	# options(repr.plot.width = 6, repr.plot.height = 5)
@@ -43,8 +44,8 @@ for (dir in dset_dirs){
 		# eval_snv_set <- qread(glue("PRJEB8754/vcf_pass-orient-pos-sb_ad_filtered/model-scores_truths/{sample_name}/{sample_name}_model-scores_truths.tsv"))
 		# snv_count <- nrow(eval_snv_set)
 
-		roc_coord <- qread(roc_coord_paths[i])
-		prc_coord <- qread(prc_coord_paths[i])
+		roc_coord <- read_coordinates(roc_coord_paths[i])
+		prc_coord <- read_coordinates(prc_coord_paths[i])
 
 		roc_prc_plot <- make_roc_prc_plot(roc_coord, prc_coord, title = dset_author[dset], subtitle = NULL, caption = NULL, text_scale=1.5, line_width = 1)
 

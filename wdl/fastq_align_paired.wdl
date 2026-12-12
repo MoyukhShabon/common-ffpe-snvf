@@ -81,7 +81,7 @@ task bam_sort_coord {
 		sambamba sort -t ${cpu} -m ${memory_mb_sort}M --tmpdir ./tmp \
 			-o ${sample_id}.bam ${input_bam}
 
-		mv ${sample_id}.bam.bai ${sample_id}.bai
+		ln -s ${sample_id}.bam.bai ${sample_id}.bai
 	>>>
 
 	output {

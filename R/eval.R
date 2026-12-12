@@ -26,16 +26,92 @@ write_scores_truth <- function(d, path) {
 
 #' Read a score/truth table, preferring parquet and falling back to legacy TSV.
 read_scores_truth <- function(path) {
+	resolved <- resolve_coordinates_path(path)
+	if (!file.exists(resolved)) {
+		return(NULL)
+	}
+	if (grepl("\\.parquet$", resolved)) {
+		return(as.data.frame(arrow::read_parquet(resolved)))
+	}
+	read.delim(resolved)
+}
+
+
+#' Resolve a path to a coordinate table, preferring parquet over legacy TSV.
+resolve_coordinates_path <- function(path) {
 	if (file.exists(path)) {
-		return(as.data.frame(arrow::read_parquet(path)))
+		return(path)
 	}
-
-	legacy_path <- sub("\\.parquet$", ".tsv", path)
-	if (file.exists(legacy_path)) {
-		return(read.delim(legacy_path))
+	alternative <- if (grepl("\\.parquet$", path)) {
+		sub("\\.parquet$", ".tsv", path)
+	} else {
+		sub("\\.tsv$", ".parquet", path)
 	}
+	if (file.exists(alternative)) {
+		return(alternative)
+	}
+	path
+}
 
-	NULL
+
+#' Read a coordinate table, preferring parquet and falling back to legacy TSV.
+read_coordinates <- function(path) {
+	resolved <- resolve_coordinates_path(path)
+	if (!file.exists(resolved)) {
+		stop(sprintf("Coordinate table not found: %s", path))
+	}
+	if (grepl("\\.parquet$", resolved)) {
+		return(as.data.frame(arrow::read_parquet(resolved)))
+	}
+	read.delim(resolved)
+}
+
+
+#' Write a coordinate table as parquet.
+write_coordinates <- function(d, path) {
+	path <- sub("\\.tsv$", ".parquet", path)
+	if (!grepl("\\.parquet$", path)) {
+		path <- paste0(path, ".parquet")
+	}
+	arrow::write_parquet(as.data.frame(d), path)
+}
+
+
+#' List coordinate tables, preferring parquet and falling back to legacy TSV.
+#' When both formats exist for the same table, only the parquet path is returned.
+list_coordinates <- function(dir, stem, recursive = TRUE) {
+	parquet_paths <- list.files(
+		dir, pattern = paste0(stem, "\\.parquet$"),
+		recursive = recursive, full.names = TRUE
+	)
+	tsv_paths <- list.files(
+		dir, pattern = paste0(stem, "\\.tsv$"),
+		recursive = recursive, full.names = TRUE
+	)
+	if (length(parquet_paths) && length(tsv_paths)) {
+		paired_parquet <- sub("\\.tsv$", ".parquet", tsv_paths)
+		tsv_paths <- tsv_paths[!paired_parquet %in% parquet_paths]
+	}
+	sort(c(parquet_paths, tsv_paths))
+}
+
+
+#' List score/truth tables, preferring parquet and falling back to legacy TSV.
+#' When both formats exist for the same table, only the parquet path is returned.
+list_scores_truths <- function(dir, stem, recursive = TRUE) {
+	parquet_paths <- list.files(
+		dir, pattern = paste0(stem, "\\.parquet$"),
+		recursive = recursive, full.names = TRUE
+	)
+	tsv_paths <- list.files(
+		dir, pattern = paste0(stem, "\\.tsv$"),
+		recursive = recursive, full.names = TRUE
+	)
+	if (length(parquet_paths) && length(tsv_paths)) {
+		paired_parquet <- sub("\\.tsv$", ".parquet", tsv_paths)
+		tsv_paths <- tsv_paths[!paired_parquet %in% parquet_paths]
+	}
+	sort(c(parquet_paths, tsv_paths))
 }
 
 
@@ -327,9 +403,9 @@ preprocess_sobdetector <- function(d, truths=NULL, vcf=NULL, ct_only=TRUE) {
 #' @return [data.frame] with score and truth annotation
 preprocess_microsec <- function(d, truths=NULL, ct_only=TRUE, msec_filter_col = "msec_filter_1234") {
 	d <- d[, c("Sample", "Chr", "Pos", "Ref", "Alt", msec_filter_col)]
-	# microsec classifies artifacts which is casted to numeric. 
-	# 0 is artifact, 1 is true mutation.
-	d$score <- ifelse(grepl("Artifact", d$msec_filter_all), 0, 1)
+	# MicroSEC marks artifacts with a non-null string (e.g. "Artifact
+	# suspicious"); blank means retained.  0 is artifact, 1 is true mutation.
+	d$score <- ifelse(grepl("Artifact", d[[msec_filter_col]]), 0, 1)
 	colnames(d) <- c("sample_name", "chrom", "pos", "ref", "alt", msec_filter_col, "score")
 	if (ct_only){
 		# Keep only C>T variants
@@ -563,8 +639,8 @@ write_sample_eval <- function(score_truth_d, eval_res_list, outdir_root, sample_
 
 		qwrite(eval_res_list$eval, file.path(out_dir, sprintf("%s_%s_precrec_eval.rds", sample_name, model_name)))
 		qwrite(eval_res_list$auc, file.path(out_dir, sprintf("%s_%s_auc_table.tsv", sample_name, model_name)))
-		qwrite(eval_res_list$roc, file.path(out_dir, sprintf("%s_%s_roc_coordinates.tsv", sample_name, model_name)))
-		qwrite(eval_res_list$prc, file.path(out_dir, sprintf("%s_%s_prc_coordinates.tsv", sample_name, model_name)))
+		write_coordinates(eval_res_list$roc, file.path(out_dir, sprintf("%s_%s_roc_coordinates.parquet", sample_name, model_name)))
+		write_coordinates(eval_res_list$prc, file.path(out_dir, sprintf("%s_%s_prc_coordinates.parquet", sample_name, model_name)))
 	}
 }
 
@@ -588,8 +664,8 @@ write_overall_eval <- function(score_truth_d, result_obj, outdir_root, sample_na
 	dir.create(eval_outdir, recursive = TRUE, showWarnings = FALSE)
 	qwrite(result_obj$eval, file.path(eval_outdir, sprintf("%s_%s_precrec_eval.rds", sample_name, model_name)))
 	qwrite(result_obj$auc, file.path(eval_outdir, sprintf("%s_%s_auc_table.tsv", sample_name, model_name)))
-	qwrite(result_obj$roc, file.path(eval_outdir, sprintf("%s_%s_roc_coordinates.tsv", sample_name, model_name)))
-	qwrite(result_obj$prc, file.path(eval_outdir, sprintf("%s_%s_prc_coordinates.tsv", sample_name, model_name)))
+	write_coordinates(result_obj$roc, file.path(eval_outdir, sprintf("%s_%s_roc_coordinates.parquet", sample_name, model_name)))
+	write_coordinates(result_obj$prc, file.path(eval_outdir, sprintf("%s_%s_prc_coordinates.parquet", sample_name, model_name)))
 }
 
 
