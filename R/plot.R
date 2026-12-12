@@ -30,7 +30,8 @@ MODEL_COLORS <- c(
 	"FFPErase"    = "#a04300", # Solid Brown
 	"FIREVAT"     = "#b8266f", # Magenta
 	"FIFA"        = "#00A6A6", # Teal
-	"MicroSEC"    = "#A65628"  # Brown
+	"MicroSEC"    = "#A65628", # Brown
+	"DeepSomatic" = "#F781BF"  # Pink
 )
 # High opacity for MOBSNVF and reference VAFSNVF, lower for others
 MODEL_ALPHAS <- c(
@@ -44,7 +45,8 @@ MODEL_ALPHAS <- c(
 	"FFPolish" = 0.6,
 	"FFPErase" = 0.6,
 	"FIREVAT" = 0.6,
-	"FIFA" = 0.6
+	"FIFA" = 0.6,
+	"DeepSomatic" = 0.6
 )
 
 #' Function to check if the roc and prc coordinate table is from the same sample and returns sample name if they match

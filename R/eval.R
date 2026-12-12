@@ -533,6 +533,29 @@ preprocess_fifa <- function(d, truths=NULL, vcf=NULL, ct_only=FALSE){
 }
 
 
+#' Preprocess DeepSomatic results
+#' The python wrapper left-joins DeepSomatic scores onto the Mutect2 variant
+#' set and fills missing ``p_somatic`` / ``p_somatic_nonref`` / ``qual`` with 0.
+#' The model score used for evaluation is ``p_somatic`` (the softmax
+#' probability of the somatic class).
+#' @param d [data.frame] of DeepSomatic wrapper output
+#' @param truths [data.frame] of ground-truth variants (optional)
+#' @param ct_only [logical] keep only C>T / G>A variants (default: TRUE)
+#' @return [data.frame] with score and truth annotation
+preprocess_deepsomatic <- function(d, truths=NULL, ct_only=TRUE){
+	d$score <- suppressWarnings(as.numeric(d$p_somatic))
+	d <- d[!is.na(d$score), ]
+	if (ct_only){
+		d <- ct_filter(d)
+	}
+	if (!is.null(truths)){
+		d <- add_id(d);
+		d <- annotate_truth(d, truths)
+	}
+	return(d)
+}
+
+
 #' Preprocess SNV Filter Results
 #' Routes SNV filter results to the appropriate preprocessing function based on the model name.
 #' 
@@ -571,6 +594,9 @@ preprocess_filter <- function(snvf_res, model_name, ground_truth=NULL) {
 	}
 	if(model_name == "fifa"){
 		return(preprocess_fifa(snvf_res, truths=ground_truth))
+	}
+	if(model_name == "deepsomatic"){
+		return(preprocess_deepsomatic(snvf_res, truths=ground_truth))
 	}
 	stop("Unknown model name provided for preprocessing.")
 }
