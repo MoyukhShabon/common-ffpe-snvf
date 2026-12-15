@@ -164,6 +164,14 @@ ct_filter <- function(d, ref_col = "ref", alt_col = "alt", invert = FALSE) {
 }
 
 
+#' Convert a Phred-scaled score to a probability
+#' @param q [numeric] Phred score, -10 log10(p)
+#' @return [numeric] p
+anti_phred <- function(q) {
+	return(10^(-q / 10))
+}
+
+
 #' Create variant ID based on chrom, pos, ref, and alt
 #' @param d [data.frame] of variants
 #' @return [data.frame] of variant with ID annotation
@@ -556,6 +564,38 @@ preprocess_deepsomatic <- function(d, truths=NULL, ct_only=TRUE){
 }
 
 
+#' Preprocess cisCall (cisMuton) results
+#'
+#' The cisCall wrapper left-joins cisMuton onto the Mutect2 call set and writes
+#' one row per Mutect2 variant.  The caller's final call is respected: variants
+#' cisCall did not call, or called with a non-PASS FILTER, already carry zero in
+#' qual, fpv_phred and fqv_phred columns.  The score used here is the FPV evidence column, i.e.
+#' `-10*log10` of the two-sided Fisher p-value from the second filtering stage.
+#'
+#' @param d [data.frame] of cisCall wrapper output
+#' @param truths [data.frame] of ground-truth variants (optional)
+#' @param ct_only [logical] keep only C>T / G>A variants (default: TRUE)
+#' @return [data.frame] with score and truth annotation
+preprocess_ciscall <- function(d, truths=NULL, ct_only=TRUE){
+	# fpv_phred is -10 log10(FPV), zero-filled for non-PASS / not called.
+	# Convert to a p-like score (-p) so it is higher-is-better like the other
+	# models and the zero fill maps to -1 (no evidence).
+	d$score <- -anti_phred(suppressWarnings(as.numeric(d$fpv_phred)))
+	d$score[is.na(d$score)] <- -1
+	if ("cismuton_pass" %in% names(d)) {
+		d$score[!as.logical(d$cismuton_pass)] <- -1
+	}
+	if (ct_only){
+		d <- ct_filter(d)
+	}
+	if (!is.null(truths)){
+		d <- add_id(d);
+		d <- annotate_truth(d, truths)
+	}
+	return(d)
+}
+
+
 #' Preprocess SNV Filter Results
 #' Routes SNV filter results to the appropriate preprocessing function based on the model name.
 #' 
@@ -597,6 +637,12 @@ preprocess_filter <- function(snvf_res, model_name, ground_truth=NULL) {
 	}
 	if(model_name == "deepsomatic"){
 		return(preprocess_deepsomatic(snvf_res, truths=ground_truth))
+	}
+	if(model_name == "ciscall"){
+		return(preprocess_ciscall(snvf_res, truths=ground_truth))
+	}
+	if(model_name == "microsec"){
+		return(preprocess_microsec(snvf_res, truths=ground_truth))
 	}
 	stop("Unknown model name provided for preprocessing.")
 }
