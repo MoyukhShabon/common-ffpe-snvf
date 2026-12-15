@@ -453,15 +453,13 @@ preprocess_gatk_obmm <- function(d, truths=NULL, ct_only=TRUE){
 preprocess_gatk_fbob <- function(d, truths=NULL, ct_only=TRUE){
 	names(d) <- tolower(names(d))
 	# FBOB's per-variant OBP behaves as an artifact probability: higher OBP
-	# means more orientation-bias evidence. Negate it (as MOBSNVF does with
-	# FOBP) so that higher score = more likely a real call.
-	if ("obp" %in% names(d)) {
-		d$score <- -suppressWarnings(as.numeric(d$obp))
-	} else if ("obf" %in% names(d)) {
-		d$score <- 1 - suppressWarnings(as.numeric(d$obf))
-	} else {
-		d$score <- ifelse(grepl("orientation_bias", d$filter, ignore.case=TRUE), 0, 1)
-	}
+	# means more orientation-bias evidence, so negate it (higher score = more
+	# likely a real call). GATK leaves OBP as "." for unassessed sites (e.g.
+	# 1|0 phased genotypes); these pass the FBOB filter, so treat them as
+	# having no orientation-bias evidence (OBP = 0, the best score).
+	obp <- as.numeric(d$obp)
+	obp[is.na(obp) | d$obp == "."] <- 0
+	d$score <- -obp
 	d <- d[!is.na(d$score), ]
 	if (ct_only){
 		# Keep only C>T variants
