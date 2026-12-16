@@ -520,7 +520,7 @@ preprocess_firevat <- function(d, truths=NULL, ct_only=TRUE){
 #' @param vcf [data.frame] (optional)
 #' @param ct_only [logical] keep only C>T variants (default: FALSE)
 #' @return [data.frame] with score and truth annotation
-preprocess_fifa <- function(d, truths=NULL, vcf=NULL, ct_only=FALSE){
+preprocess_fifa <- function(d, truths=NULL, vcf=NULL, ct_only=TRUE){
 	names(d) <- tolower(names(d))
 	# FIFA's `probability` is P(real), so higher already means more likely real.
 	d <- d[!is.na(d$probability), ]
