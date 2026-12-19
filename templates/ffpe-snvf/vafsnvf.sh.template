@@ -45,6 +45,7 @@ START_EPOCH=$(date +%s)
 START_ISO=$(date -u -d "@${START_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")
 
 hts-vafsnvf C T $bam $snv $outdir/${sample_name}.vafsnvf.snv
+rm -f $snv
 
 echo "Finished FFPE SNVF Filtering"
 echo -e "\tOutput saved to: $outdir/${sample_name}.vafsnvf.snv"

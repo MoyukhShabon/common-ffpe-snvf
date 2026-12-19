@@ -60,6 +60,8 @@ else
 		--phi $phi --fixed-phi -o $outdir/${sample_name}.mobsnvf.snv
 fi
 
+rm -f $snv
+
 echo "Finished FFPE SNVF Filtering"
 echo -e "\tOutput saved to: $outdir/${sample_name}.mobsnvf.snv"
 

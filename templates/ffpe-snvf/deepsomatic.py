@@ -377,6 +377,21 @@ def parse_deepsomatic_vcf(
 # --------------------------------------------------------------------------- #
 # DeepSomatic execution
 # --------------------------------------------------------------------------- #
+def _make_examples_complete(intermediate: Path, num_shards: int) -> bool:
+    """Return True when every make_examples shard and its sidecar are present."""
+    for i in range(num_shards):
+        suffix = f"{i:05d}-of-{num_shards:05d}.gz"
+        examples = intermediate / f"make_examples_somatic.tfrecord-{suffix}"
+        example_info = intermediate / f"make_examples_somatic.tfrecord-{suffix}.example_info.json"
+        cvo = intermediate / (
+            f"make_examples_somatic_call_variant_outputs.tfrecord-{suffix}"
+        )
+        for path in (examples, example_info, cvo):
+            if not path.exists() or path.stat().st_size == 0:
+                return False
+    return True
+
+
 def run_deepsomatic(
     sif: Path,
     tumor_bam: Path,
@@ -389,6 +404,7 @@ def run_deepsomatic(
     threads: int,
     regions: Path | None,
     use_pon: bool,
+    steps: list[str] | None = None,
 ) -> tuple[Path, Path, Path]:
     intermediate = outdir / "intermediate"
     logs = outdir / "logs"
@@ -413,6 +429,8 @@ def run_deepsomatic(
         cmd_args.append(f"--sample_name_normal={sample}.normal")
     if regions is not None:
         cmd_args.append(f"--regions={regions}")
+    if steps:
+        cmd_args.append("--steps=" + ",".join(steps))
 
     binds = [tumor_bam.parent, reference.parent, outdir, vcf.parent]
     binds += [b.parent for b in normal_bams]
@@ -464,6 +482,9 @@ def main() -> None:
                     help="reuse <outdir>/<sample>.deepsomatic.vcf.gz instead of rerunning")
     ap.add_argument("--deepsomatic-vcf", default=None,
                     help="use this DeepSomatic VCF directly and skip run_deepsomatic")
+    ap.add_argument("--reuse-make-examples", action="store_true",
+                    help="reuse a complete intermediate make_examples directory and "
+                         "run only call_variants and postprocess_variants")
     args = ap.parse_args()
 
     start = int(datetime.now().timestamp())
@@ -504,8 +525,28 @@ def main() -> None:
     else:
         raw_vcf = outdir / f"{sample}.deepsomatic.vcf.gz"
         if not (args.reuse_vcf and raw_vcf.exists()):
-            if intermediate.exists():
-                shutil.rmtree(intermediate)
+            reuse_make_examples = (
+                args.reuse_make_examples
+                and _make_examples_complete(intermediate, args.threads)
+            )
+            if reuse_make_examples:
+                print(
+                    "Reusing complete make_examples intermediate; running "
+                    "call_variants and postprocess_variants only"
+                )
+                # Remove any partial call_variants output from an interrupted run.
+                for stale in intermediate.glob("call_variants_output*"):
+                    stale.unlink()
+                steps = ["call_variants", "postprocess_variants"]
+            else:
+                if args.reuse_make_examples:
+                    print(
+                        "Intermediate make_examples output is missing or "
+                        "incomplete; rerunning all DeepSomatic steps"
+                    )
+                if intermediate.exists():
+                    shutil.rmtree(intermediate)
+                steps = None
             run_deepsomatic(
                 sif=sif,
                 tumor_bam=tumor_bam,
@@ -518,6 +559,7 @@ def main() -> None:
                 threads=args.threads,
                 regions=regions,
                 use_pon=use_pon,
+                steps=steps,
             )
             ran_deepsomatic = True
         else:
